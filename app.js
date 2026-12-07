@@ -167,7 +167,7 @@ async function fetchAllPublicRepos(username) {
   const perPage = 100;
 
   while (true) {
-    const res = await fetch(
+    const res = await fetchWithTimeout(
       `https://api.github.com/users/${encodeURIComponent(username)}/repos?type=public&sort=updated&per_page=${perPage}&page=${page}`
     );
 
@@ -716,15 +716,40 @@ function preloadImage(url) {
       resolve();
       return;
     }
+    const done = (() => {
+      let settled = false;
+      return () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+    })();
+    const timer = setTimeout(done, 4000);
     const img = new Image();
-    img.onload = resolve;
-    img.onerror = resolve;
+    img.onload = () => {
+      clearTimeout(timer);
+      done();
+    };
+    img.onerror = () => {
+      clearTimeout(timer);
+      done();
+    };
     img.src = url;
   });
 }
 
+async function fetchWithTimeout(url, timeoutMs = 8000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchAccountBundle(username) {
-  const profileRes = await fetch(
+  const profileRes = await fetchWithTimeout(
     `https://api.github.com/users/${encodeURIComponent(username)}`
   );
   if (!profileRes.ok) {
@@ -743,37 +768,42 @@ async function initApp() {
   state.username = initialUser;
   updateAccountToggle(initialUser);
 
-  const results = await Promise.allSettled(
-    PRESET_ACCOUNTS.map(async (acct) => {
-      const bundle = await fetchAccountBundle(acct);
-      state.cache[acct.toLowerCase()] = bundle;
-      return { acct, bundle };
-    })
-  );
+  try {
+    const results = await Promise.allSettled(
+      PRESET_ACCOUNTS.map(async (acct) => {
+        const bundle = await fetchAccountBundle(acct);
+        state.cache[acct.toLowerCase()] = bundle;
+        return { acct, bundle };
+      })
+    );
 
-  const ownerEntry = state.cache[OWNER_USERNAME];
-  if (ownerEntry) {
-    renderHero(ownerEntry.profile);
-  }
+    const ownerEntry = state.cache[OWNER_USERNAME];
+    if (ownerEntry) {
+      renderHero(ownerEntry.profile);
+    }
 
-  const initialKey = initialUser.toLowerCase();
-  const initialEntry = state.cache[initialKey];
-  if (initialEntry) {
-    state.profile = initialEntry.profile;
-    state.repos = initialEntry.repos;
-    renderProfile(initialEntry.profile, initialEntry.repos);
-    populateLanguageFilter(initialEntry.repos);
-    renderRepos();
-    setStatus("");
-  } else {
-    const failed = results.find((r) => r.status === "rejected");
-    const msg = failed?.reason?.message || "Failed to load GitHub data.";
-    setStatus(`Could not load @${initialUser}: ${msg}`, true);
+    const initialKey = initialUser.toLowerCase();
+    const initialEntry = state.cache[initialKey];
+    if (initialEntry) {
+      state.profile = initialEntry.profile;
+      state.repos = initialEntry.repos;
+      renderProfile(initialEntry.profile, initialEntry.repos);
+      populateLanguageFilter(initialEntry.repos);
+      renderRepos();
+      setStatus("");
+    } else {
+      const failed = results.find((r) => r.status === "rejected");
+      const msg = failed?.reason?.message || "Failed to load GitHub data.";
+      setStatus(`Could not load @${initialUser}: ${msg}`, true);
+      els.repoCountFooter.textContent = "";
+    }
+  } catch (err) {
+    setStatus(`Could not load GitHub data: ${err.message}`, true);
     els.repoCountFooter.textContent = "";
+  } finally {
+    if (els.pageLoader) els.pageLoader.remove();
+    if (els.appContainer) els.appContainer.classList.remove("page-loading");
   }
-
-  if (els.pageLoader) els.pageLoader.remove();
-  if (els.appContainer) els.appContainer.classList.remove("page-loading");
 }
 
 // Initialize
