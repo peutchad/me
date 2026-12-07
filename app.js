@@ -45,8 +45,6 @@ const state = {
 };
 
 const els = {
-  pageLoader: document.getElementById("page-loader"),
-  appContainer: document.getElementById("app-container"),
   accountToggle: document.getElementById("account-toggle"),
   themeToggle: document.getElementById("theme-toggle"),
   heroSection: document.getElementById("hero-section"),
@@ -167,7 +165,7 @@ async function fetchAllPublicRepos(username) {
   const perPage = 100;
 
   while (true) {
-    const res = await fetchWithTimeout(
+    const res = await fetch(
       `https://api.github.com/users/${encodeURIComponent(username)}/repos?type=public&sort=updated&per_page=${perPage}&page=${page}`
     );
 
@@ -710,101 +708,10 @@ els.reposGrid.addEventListener("click", (e) => {
   showEasterToast("🐥 Peep peep!");
 });
 
-function preloadImage(url) {
-  return new Promise((resolve) => {
-    if (!url) {
-      resolve();
-      return;
-    }
-    const done = (() => {
-      let settled = false;
-      return () => {
-        if (settled) return;
-        settled = true;
-        resolve();
-      };
-    })();
-    const timer = setTimeout(done, 4000);
-    const img = new Image();
-    img.onload = () => {
-      clearTimeout(timer);
-      done();
-    };
-    img.onerror = () => {
-      clearTimeout(timer);
-      done();
-    };
-    img.src = url;
-  });
-}
-
-async function fetchWithTimeout(url, timeoutMs = 8000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function fetchAccountBundle(username) {
-  const profileRes = await fetchWithTimeout(
-    `https://api.github.com/users/${encodeURIComponent(username)}`
-  );
-  if (!profileRes.ok) {
-    const errData = await profileRes.json().catch(() => ({}));
-    throw new Error(errData.message || `User "${username}" not found.`);
-  }
-  const profile = await profileRes.json();
-  const repos = await fetchAllPublicRepos(username);
-  await preloadImage(profile.avatar_url);
-  return { profile, repos };
-}
-
-async function initApp() {
-  initTheme();
-  const initialUser = detectInitialUsername();
-  state.username = initialUser;
-  updateAccountToggle(initialUser);
-
-  try {
-    const results = await Promise.allSettled(
-      PRESET_ACCOUNTS.map(async (acct) => {
-        const bundle = await fetchAccountBundle(acct);
-        state.cache[acct.toLowerCase()] = bundle;
-        return { acct, bundle };
-      })
-    );
-
-    const ownerEntry = state.cache[OWNER_USERNAME];
-    if (ownerEntry) {
-      renderHero(ownerEntry.profile);
-    }
-
-    const initialKey = initialUser.toLowerCase();
-    const initialEntry = state.cache[initialKey];
-    if (initialEntry) {
-      state.profile = initialEntry.profile;
-      state.repos = initialEntry.repos;
-      renderProfile(initialEntry.profile, initialEntry.repos);
-      populateLanguageFilter(initialEntry.repos);
-      renderRepos();
-      setStatus("");
-    } else {
-      const failed = results.find((r) => r.status === "rejected");
-      const msg = failed?.reason?.message || "Failed to load GitHub data.";
-      setStatus(`Could not load @${initialUser}: ${msg}`, true);
-      els.repoCountFooter.textContent = "";
-    }
-  } catch (err) {
-    setStatus(`Could not load GitHub data: ${err.message}`, true);
-    els.repoCountFooter.textContent = "";
-  } finally {
-    if (els.pageLoader) els.pageLoader.remove();
-    if (els.appContainer) els.appContainer.classList.remove("page-loading");
-  }
-}
-
 // Initialize
-initApp();
+initTheme();
+const initialUser = detectInitialUsername();
+if (initialUser.toLowerCase() !== OWNER_USERNAME) {
+  loadOwnerHero();
+}
+loadGitHubProfile(initialUser);
