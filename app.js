@@ -1,7 +1,17 @@
-// Set your GitHub username here as a fallback when running locally
-// or on a custom domain. When hosted on <username>.github.io, the
-// username is detected automatically from the URL.
-const DEFAULT_USERNAME = "octocat";
+// Supported preset accounts and fallback when running locally.
+const OWNER_USERNAME = "aryanrangra100";
+const PRESET_ACCOUNTS = ["peutchad", "aryanrangra100"];
+const DEFAULT_USERNAME = "peutchad";
+
+const HERO_PROFILES = {
+  aryanrangra100: {
+    bio: "Aryan! Your dev at home",
+    links: [
+      { label: "LinkedIn", url: "https://www.linkedin.com/in/aryanrangra100" },
+      { label: "X", url: "https://x.com/aryanrangra100" },
+    ],
+  },
+};
 
 const LANGUAGE_COLORS = {
   JavaScript: "#f1e05a",
@@ -27,21 +37,27 @@ const LANGUAGE_COLORS = {
 
 const state = {
   username: "",
+  ownerLoaded: false,
   profile: null,
   repos: [],
+  cache: {},
+  hatchedChicks: {},
 };
 
 const els = {
-  topbarTitle: document.getElementById("topbar-title"),
-  userForm: document.getElementById("user-form"),
-  usernameInput: document.getElementById("username-input"),
+  pageLoader: document.getElementById("page-loader"),
+  appContainer: document.getElementById("app-container"),
+  accountToggle: document.getElementById("account-toggle"),
   themeToggle: document.getElementById("theme-toggle"),
+  heroSection: document.getElementById("hero-section"),
+  heroAvatar: document.getElementById("hero-avatar"),
+  heroName: document.getElementById("hero-name"),
+  heroBio: document.getElementById("hero-bio"),
+  heroLinks: document.getElementById("hero-links"),
   profileSection: document.getElementById("profile-section"),
   avatar: document.getElementById("avatar"),
   displayName: document.getElementById("display-name"),
   profileLink: document.getElementById("profile-link"),
-  bio: document.getElementById("bio"),
-  profileMeta: document.getElementById("profile-meta"),
   statRepos: document.getElementById("stat-repos"),
   statStars: document.getElementById("stat-stars"),
   statFollowers: document.getElementById("stat-followers"),
@@ -55,18 +71,52 @@ const els = {
   repoCountFooter: document.getElementById("repo-count-footer"),
 };
 
+function resolveAccount(value) {
+  if (!value) return null;
+  const v = value.trim().toLowerCase();
+  if (v === "aryan" || v === "aryanrangra100") return "aryanrangra100";
+  if (v === "peud" || v === "peut" || v === "peutchad") return "peutchad";
+  return null;
+}
+
 function detectInitialUsername() {
   const params = new URLSearchParams(window.location.search);
-  const queryUser = params.get("user")?.trim();
-  if (queryUser) return queryUser;
+  const queryAccount = resolveAccount(params.get("user"));
+  if (queryAccount) return queryAccount;
 
   const host = window.location.hostname.toLowerCase();
   if (host.endsWith(".github.io")) {
-    const subdomain = host.replace(".github.io", "");
-    if (subdomain && subdomain !== "www") return subdomain;
+    const subdomainAccount = resolveAccount(host.replace(".github.io", ""));
+    if (subdomainAccount) return subdomainAccount;
   }
 
+  const href = window.location.href.toLowerCase();
+  const matchedPreset = PRESET_ACCOUNTS.find((acct) =>
+    href.includes(acct.toLowerCase())
+  );
+  if (matchedPreset) return matchedPreset;
+
   return DEFAULT_USERNAME;
+}
+
+function updateAccountToggle(username) {
+  if (!els.accountToggle) return;
+  const normalized = username.toLowerCase();
+  els.accountToggle.dataset.active = normalized;
+  els.accountToggle.querySelectorAll(".toggle-option").forEach((btn) => {
+    const isActive = btn.dataset.user.toLowerCase() === normalized;
+    btn.classList.toggle("active", isActive);
+    btn.setAttribute("aria-pressed", String(isActive));
+  });
+}
+
+function switchAccount(username) {
+  const nextUser = resolveAccount(username);
+  if (!nextUser || nextUser === state.username) return;
+  const url = new URL(window.location.href);
+  url.searchParams.set("user", nextUser);
+  window.history.replaceState({}, "", url);
+  loadGitHubProfile(nextUser);
 }
 
 function initTheme() {
@@ -135,13 +185,42 @@ async function fetchAllPublicRepos(username) {
   return repos;
 }
 
+async function loadOwnerHero() {
+  if (state.ownerLoaded) return;
+  try {
+    const res = await fetch(
+      `https://api.github.com/users/${encodeURIComponent(OWNER_USERNAME)}`
+    );
+    if (!res.ok) return;
+    const ownerProfile = await res.json();
+    renderHero(ownerProfile);
+  } catch {
+    // Hero stays hidden if owner profile cannot be fetched.
+  }
+}
+
 async function loadGitHubProfile(username) {
   state.username = username;
-  els.usernameInput.value = username;
-  els.reposGrid.innerHTML = "";
-  els.profileSection.classList.add("hidden");
-  els.controlsSection.classList.add("hidden");
-  setStatus(`Loading public repositories for @${username}...`);
+  updateAccountToggle(username);
+
+  const cacheKey = username.toLowerCase();
+  if (state.cache[cacheKey]) {
+    const { profile, repos } = state.cache[cacheKey];
+    state.profile = profile;
+    state.repos = repos;
+    renderProfile(profile, repos);
+    populateLanguageFilter(repos);
+    renderRepos();
+    setStatus("");
+    return;
+  }
+
+  if (!state.profile) {
+    els.displayName.textContent = "Loading...";
+    els.profileLink.textContent = `@${username}`;
+    els.profileLink.href = `https://github.com/${encodeURIComponent(username)}`;
+    setStatus(`Loading public repositories for @${username}...`);
+  }
 
   try {
     const profileRes = await fetch(
@@ -155,45 +234,74 @@ async function loadGitHubProfile(username) {
     const profile = await profileRes.json();
     const repos = await fetchAllPublicRepos(username);
 
+    state.cache[cacheKey] = { profile, repos };
     state.profile = profile;
     state.repos = repos;
+
+    if (!state.ownerLoaded && profile.login.toLowerCase() === OWNER_USERNAME) {
+      renderHero(profile);
+    }
 
     renderProfile(profile, repos);
     populateLanguageFilter(repos);
     renderRepos();
 
-    els.profileSection.classList.remove("hidden");
-    els.controlsSection.classList.remove("hidden");
     setStatus("");
   } catch (err) {
+    els.reposGrid.innerHTML = "";
     setStatus(`Could not load @${username}: ${err.message}`, true);
     els.repoCountFooter.textContent = "";
   }
 }
 
+function renderHero(profile) {
+  const name = profile.name || profile.login;
+  const loginKey = profile.login.toLowerCase();
+  const heroOverride = HERO_PROFILES[loginKey] || {};
+
+  document.title = `${name} — GitHub Portfolio`;
+
+  els.heroAvatar.src = profile.avatar_url;
+  els.heroAvatar.alt = `${profile.login}'s avatar`;
+  els.heroName.textContent = name;
+
+  const bioText = heroOverride.bio || profile.bio || "";
+  els.heroBio.textContent = bioText;
+  els.heroBio.classList.toggle("hidden", !bioText);
+
+  const links = heroOverride.links || [];
+  const heroLinks = links.map(
+    (link) =>
+      `<a href="${escapeHtml(link.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(link.label)}</a>`
+  );
+  if (links.length === 0) {
+    if (profile.blog) {
+      const blogUrl = profile.blog.startsWith("http") ? profile.blog : `https://${profile.blog}`;
+      const label = blogUrl.toLowerCase().includes("linkedin") ? "LinkedIn" : "Website";
+      heroLinks.push(
+        `<a href="${escapeHtml(blogUrl)}" target="_blank" rel="noopener noreferrer">${label}</a>`
+      );
+    }
+    if (profile.twitter_username) {
+      heroLinks.push(
+        `<a href="https://x.com/${encodeURIComponent(profile.twitter_username)}" target="_blank" rel="noopener noreferrer">X</a>`
+      );
+    }
+  }
+  els.heroLinks.innerHTML = heroLinks.join("");
+  els.heroLinks.classList.toggle("hidden", heroLinks.length === 0);
+  els.heroSection.classList.remove("hidden");
+  state.ownerLoaded = true;
+}
+
 function renderProfile(profile, repos) {
   const name = profile.name || profile.login;
-  document.title = `${name} — GitHub Portfolio`;
-  els.topbarTitle.textContent = `${name}`;
 
   els.avatar.src = profile.avatar_url;
   els.avatar.alt = `${profile.login}'s avatar`;
   els.displayName.textContent = name;
   els.profileLink.textContent = `@${profile.login}`;
   els.profileLink.href = profile.html_url;
-  els.bio.textContent = profile.bio || "";
-  els.bio.classList.toggle("hidden", !profile.bio);
-
-  const metaParts = [];
-  if (profile.location) metaParts.push(`<span>📍 ${escapeHtml(profile.location)}</span>`);
-  if (profile.company) metaParts.push(`<span>🏢 ${escapeHtml(profile.company)}</span>`);
-  if (profile.blog) {
-    const url = profile.blog.startsWith("http") ? profile.blog : `https://${profile.blog}`;
-    metaParts.push(
-      `<span>🔗 <a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(profile.blog)}</a></span>`
-    );
-  }
-  els.profileMeta.innerHTML = metaParts.join("");
 
   const totalStars = repos.reduce((sum, r) => sum + (r.stargazers_count || 0), 0);
   els.statRepos.textContent = profile.public_repos ?? repos.length;
@@ -272,8 +380,12 @@ function renderRepos() {
         ? `<a href="${escapeHtml(repo.homepage.startsWith("http") ? repo.homepage : `https://${repo.homepage}`)}" target="_blank" rel="noopener noreferrer">Live Demo ↗</a>`
         : "";
 
+      const chickData = getHatchedChick(repo.full_name);
+      const chickHtml = chickData ? buildChickHtml(chickData.color, chickData.digit) : "";
+
       return `
-        <article class="repo-card">
+        <article class="repo-card" data-repo="${escapeHtml(repo.full_name)}">
+          ${chickHtml}
           <div>
             <div class="repo-header">
               <h2 class="repo-title">
@@ -304,14 +416,10 @@ function renderRepos() {
 // Event listeners
 els.themeToggle.addEventListener("click", toggleTheme);
 
-els.userForm.addEventListener("submit", (e) => {
-  e.preventDefault();
-  const nextUser = els.usernameInput.value.trim();
-  if (!nextUser) return;
-  const url = new URL(window.location.href);
-  url.searchParams.set("user", nextUser);
-  window.history.replaceState({}, "", url);
-  loadGitHubProfile(nextUser);
+els.accountToggle.addEventListener("click", (e) => {
+  const btn = e.target.closest(".toggle-option");
+  if (!btn || !btn.dataset.user) return;
+  switchAccount(btn.dataset.user);
 });
 
 [els.searchInput, els.languageFilter, els.sortSelect, els.hideForks].forEach((el) => {
@@ -319,6 +427,354 @@ els.userForm.addEventListener("submit", (e) => {
   el.addEventListener("change", renderRepos);
 });
 
+// Easter eggs
+function showEasterToast(text) {
+  const toast = document.createElement("div");
+  toast.className = "easter-toast";
+  toast.textContent = text;
+  document.body.appendChild(toast);
+  setTimeout(() => toast.remove(), 2700);
+}
+
+function launchRocket() {
+  const rocket = document.createElement("div");
+  rocket.className = "easter-rocket";
+  rocket.textContent = "🚀";
+  document.body.appendChild(rocket);
+  showEasterToast("🚀 Rocketmen! To the moon!");
+  setTimeout(() => rocket.remove(), 2200);
+}
+
+function launchConfetti() {
+  const symbols = ["✨", "🎉", "⭐", "💎", "🔥"];
+  showEasterToast("✨ Konami code unlocked!");
+  for (let i = 0; i < 28; i += 1) {
+    const piece = document.createElement("div");
+    piece.className = "easter-confetti";
+    piece.textContent = symbols[i % symbols.length];
+    piece.style.left = `${Math.random() * 100}vw`;
+    piece.style.setProperty("--fall-duration", `${1.7 + Math.random() * 1.4}s`);
+    piece.style.animationDelay = `${Math.random() * 0.45}s`;
+    document.body.appendChild(piece);
+    setTimeout(() => piece.remove(), 3600);
+  }
+}
+
+function triggerMatrixMode() {
+  document.body.classList.add("matrix-mode");
+  showEasterToast("🕶️ Wake up, Neo...");
+  clearTimeout(window.__matrixTimer);
+  window.__matrixTimer = setTimeout(() => {
+    document.body.classList.remove("matrix-mode");
+  }, 5000);
+}
+
+function launchUfo() {
+  const ufo = document.createElement("div");
+  ufo.className = "easter-ufo";
+  ufo.textContent = "🛸";
+  document.body.appendChild(ufo);
+  showEasterToast("🛸 They are inspecting your repos...");
+  setTimeout(() => ufo.remove(), 3300);
+}
+
+function triggerBarrelRoll() {
+  document.body.classList.remove("barrel-roll");
+  void document.body.offsetWidth;
+  document.body.classList.add("barrel-roll");
+  showEasterToast("🌀 Do a barrel roll!");
+  setTimeout(() => document.body.classList.remove("barrel-roll"), 1050);
+}
+
+function triggerPartyMode() {
+  document.body.classList.add("party-mode");
+  launchConfetti();
+  showEasterToast("🪩 Party mode!");
+  clearTimeout(window.__partyTimer);
+  window.__partyTimer = setTimeout(() => {
+    document.body.classList.remove("party-mode");
+  }, 4500);
+}
+
+const KONAMI_SEQUENCE = [
+  "arrowup",
+  "arrowup",
+  "arrowdown",
+  "arrowdown",
+  "arrowleft",
+  "arrowright",
+  "arrowleft",
+  "arrowright",
+  "b",
+  "a",
+];
+let keyHistory = [];
+let typedBuffer = "";
+
+document.addEventListener("keydown", (e) => {
+  const tag = e.target?.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+  const key = e.key.toLowerCase();
+  keyHistory.push(key);
+  if (keyHistory.length > KONAMI_SEQUENCE.length) {
+    keyHistory.shift();
+  }
+  if (
+    keyHistory.length === KONAMI_SEQUENCE.length &&
+    KONAMI_SEQUENCE.every((k, idx) => k === keyHistory[idx])
+  ) {
+    keyHistory = [];
+    launchConfetti();
+  }
+
+  if (key.length === 1 && /[a-z]/.test(key)) {
+    typedBuffer = (typedBuffer + key).slice(-16);
+    if (typedBuffer.endsWith("rocketmen") || typedBuffer.endsWith("rocketman")) {
+      typedBuffer = "";
+      launchRocket();
+    } else if (typedBuffer.endsWith("matrix")) {
+      typedBuffer = "";
+      triggerMatrixMode();
+    } else if (typedBuffer.endsWith("ufo") || typedBuffer.endsWith("aliens")) {
+      typedBuffer = "";
+      launchUfo();
+    } else if (typedBuffer.endsWith("barrelroll")) {
+      typedBuffer = "";
+      triggerBarrelRoll();
+    } else if (typedBuffer.endsWith("party") || typedBuffer.endsWith("disco")) {
+      typedBuffer = "";
+      triggerPartyMode();
+    }
+  }
+
+  if (key.length === 1 && /[0-9]/.test(key)) {
+    handleDigitSpam(key);
+  }
+});
+
+const greetingPill = document.querySelector(".greeting-pill");
+if (greetingPill) {
+  const greetings = ["hi its me", "still me 👋", "built with ☕", "peud or aryan?"];
+  let greetingIdx = 0;
+  let clickCount = 0;
+  let clickTimer = null;
+
+  greetingPill.addEventListener("click", () => {
+    clickCount += 1;
+    clearTimeout(clickTimer);
+    clickTimer = setTimeout(() => {
+      clickCount = 0;
+    }, 500);
+
+    if (clickCount >= 3) {
+      clickCount = 0;
+      greetingIdx = (greetingIdx + 1) % greetings.length;
+      greetingPill.textContent = greetings[greetingIdx];
+    }
+  });
+}
+
+const ghIcon = document.querySelector(".gh-icon");
+if (ghIcon) {
+  let iconClicks = 0;
+  let iconTimer = null;
+  ghIcon.addEventListener("click", () => {
+    iconClicks += 1;
+    clearTimeout(iconTimer);
+    iconTimer = setTimeout(() => {
+      iconClicks = 0;
+    }, 900);
+    if (iconClicks >= 5) {
+      iconClicks = 0;
+      showEasterToast("🤫 Try: rocketmen, ufo, matrix, party, barrelroll");
+    }
+  });
+}
+
+const CHICK_COLORS = {
+  1: "#facc15",
+  2: "#38bdf8",
+  3: "#f472b6",
+  4: "#4ade80",
+  5: "#fb923c",
+  6: "#a78bfa",
+  7: "#f87171",
+  8: "#2dd4bf",
+  9: "#e879f9",
+  0: "#cbd5e1",
+};
+
+function getHatchedChick(repoFullName) {
+  return state.hatchedChicks[repoFullName] || null;
+}
+
+function saveHatchedChick(repoFullName, digit, color) {
+  state.hatchedChicks[repoFullName] = { digit, color };
+}
+
+function buildChickHtml(color, digit) {
+  return `
+    <div class="repo-chick" title="Chick #${escapeHtml(digit)} (click to peep!)" aria-label="Hatched chick #${escapeHtml(digit)}">
+      <svg viewBox="0 0 64 64" width="34" height="34">
+        <ellipse cx="32" cy="40" rx="18" ry="16" fill="${escapeHtml(color)}" />
+        <circle cx="32" cy="22" r="13" fill="${escapeHtml(color)}" />
+        <ellipse cx="20" cy="40" rx="6" ry="9" transform="rotate(-15 20 40)" fill="${escapeHtml(color)}" opacity="0.85" />
+        <ellipse cx="44" cy="40" rx="6" ry="9" transform="rotate(15 44 40)" fill="${escapeHtml(color)}" opacity="0.85" />
+        <circle cx="27" cy="20" r="2.2" fill="#111827" />
+        <circle cx="37" cy="20" r="2.2" fill="#111827" />
+        <polygon points="32,24 28,28 36,28" fill="#f97316" />
+        <path d="M25 54 L23 59 M25 54 L27 59 M39 54 L37 59 M39 54 L41 59" stroke="#f97316" stroke-width="2.5" stroke-linecap="round" />
+      </svg>
+    </div>
+  `;
+}
+
+let spamDigit = null;
+let spamCount = 0;
+let spamResetTimer = null;
+
+function handleDigitSpam(digit) {
+  if (spamDigit !== digit) {
+    spamDigit = digit;
+    spamCount = 1;
+  } else {
+    spamCount += 1;
+  }
+
+  clearTimeout(spamResetTimer);
+  spamResetTimer = setTimeout(() => {
+    spamDigit = null;
+    spamCount = 0;
+  }, 2000);
+
+  if (spamCount < 15) return;
+
+  spamDigit = null;
+  spamCount = 0;
+
+  const index = digit === "0" ? 9 : Number(digit) - 1;
+  const cards = els.reposGrid.querySelectorAll(".repo-card");
+  const targetCard = cards[index];
+  if (!targetCard) {
+    showEasterToast(`🥚 No repo #${digit} visible right now!`);
+    return;
+  }
+
+  hatchRepoEgg(targetCard, digit);
+}
+
+function hatchRepoEgg(cardEl, digit) {
+  const repoFullName = cardEl.dataset.repo;
+  if (!repoFullName) return;
+
+  if (cardEl.dataset.hatching === "true" || getHatchedChick(repoFullName)) {
+    showEasterToast(`🐥 Repo #${digit} already hatched!`);
+    return;
+  }
+
+  cardEl.dataset.hatching = "true";
+  const color = CHICK_COLORS[digit] || "#facc15";
+
+  cardEl.classList.add("card-cracking");
+
+  const crackSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  crackSvg.setAttribute("class", "repo-crack");
+  crackSvg.setAttribute("viewBox", "0 0 200 24");
+  crackSvg.setAttribute("preserveAspectRatio", "none");
+  crackSvg.innerHTML = `<polyline points="0,12 28,6 52,18 82,4 104,16 132,5 160,19 200,10" fill="none" stroke="#f8fafc" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />`;
+  cardEl.appendChild(crackSvg);
+
+  const eggEl = document.createElement("div");
+  eggEl.className = "egg-drop";
+  eggEl.textContent = "🥚";
+  cardEl.appendChild(eggEl);
+
+  setTimeout(() => {
+    saveHatchedChick(repoFullName, digit, color);
+    cardEl.insertAdjacentHTML("afterbegin", buildChickHtml(color, digit));
+    showEasterToast(`🐣 A #${digit} chick hatched!`);
+  }, 1500);
+
+  setTimeout(() => {
+    cardEl.classList.remove("card-cracking");
+    crackSvg.remove();
+    eggEl.remove();
+    delete cardEl.dataset.hatching;
+  }, 1700);
+}
+
+els.reposGrid.addEventListener("click", (e) => {
+  const chick = e.target.closest(".repo-chick");
+  if (!chick) return;
+  showEasterToast("🐥 Peep peep!");
+});
+
+function preloadImage(url) {
+  return new Promise((resolve) => {
+    if (!url) {
+      resolve();
+      return;
+    }
+    const img = new Image();
+    img.onload = resolve;
+    img.onerror = resolve;
+    img.src = url;
+  });
+}
+
+async function fetchAccountBundle(username) {
+  const profileRes = await fetch(
+    `https://api.github.com/users/${encodeURIComponent(username)}`
+  );
+  if (!profileRes.ok) {
+    const errData = await profileRes.json().catch(() => ({}));
+    throw new Error(errData.message || `User "${username}" not found.`);
+  }
+  const profile = await profileRes.json();
+  const repos = await fetchAllPublicRepos(username);
+  await preloadImage(profile.avatar_url);
+  return { profile, repos };
+}
+
+async function initApp() {
+  initTheme();
+  const initialUser = detectInitialUsername();
+  state.username = initialUser;
+  updateAccountToggle(initialUser);
+
+  const results = await Promise.allSettled(
+    PRESET_ACCOUNTS.map(async (acct) => {
+      const bundle = await fetchAccountBundle(acct);
+      state.cache[acct.toLowerCase()] = bundle;
+      return { acct, bundle };
+    })
+  );
+
+  const ownerEntry = state.cache[OWNER_USERNAME];
+  if (ownerEntry) {
+    renderHero(ownerEntry.profile);
+  }
+
+  const initialKey = initialUser.toLowerCase();
+  const initialEntry = state.cache[initialKey];
+  if (initialEntry) {
+    state.profile = initialEntry.profile;
+    state.repos = initialEntry.repos;
+    renderProfile(initialEntry.profile, initialEntry.repos);
+    populateLanguageFilter(initialEntry.repos);
+    renderRepos();
+    setStatus("");
+  } else {
+    const failed = results.find((r) => r.status === "rejected");
+    const msg = failed?.reason?.message || "Failed to load GitHub data.";
+    setStatus(`Could not load @${initialUser}: ${msg}`, true);
+    els.repoCountFooter.textContent = "";
+  }
+
+  if (els.pageLoader) els.pageLoader.remove();
+  if (els.appContainer) els.appContainer.classList.remove("page-loading");
+}
+
 // Initialize
-initTheme();
-loadGitHubProfile(detectInitialUsername());
+initApp();
