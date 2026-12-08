@@ -553,7 +553,7 @@ document.addEventListener("keydown", (e) => {
 
 const greetingPill = document.querySelector(".greeting-pill");
 if (greetingPill) {
-  const greetings = ["hi its me", "still me 👋", "built with ☕", "peud or aryan?"];
+  const greetings = ["hi its me", "still me 👋", "built with ☕", "peut or aryan?"];
   let greetingIdx = 0;
   let clickCount = 0;
   let clickTimer = null;
